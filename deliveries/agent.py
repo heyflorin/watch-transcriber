@@ -10,8 +10,8 @@ Configuration (.env):
   AGENT_MODEL                 optional model alias, e.g. "sonnet"
 
 The agent runs non-interactively with --permission-mode dontAsk, so it can only
-use AGENT_ALLOWED_TOOLS. Its report is printed to the log and, unless it found
-nothing to do, sent to your phone (see phone_notify.py), as are agent errors.
+use AGENT_ALLOWED_TOOLS. Its report is printed to the log; it's sent to your
+phone (see phone_notify.py) only when something wasn't done, as are agent errors.
 """
 
 import json
@@ -24,6 +24,17 @@ from pathlib import Path
 from .phone_notify import notify
 
 NOTHING_TO_DO = "NO INSTRUCTIONS"
+
+
+def needs_attention(report: str, denied: list) -> bool:
+    """Notify only when something wasn't done: a SKIPPED/FAILED line, a refused
+    tool, or a report that doesn't follow the DONE:/SKIPPED:/FAILED: format."""
+    lines = [ln.strip() for ln in report.splitlines() if ln.strip()]
+    if denied or not lines:
+        return True
+    return not all(ln.startswith("DONE:") for ln in lines)
+
+
 _WORKDIR = Path(__file__).resolve().parent.parent / "state" / "agent"
 
 
@@ -99,6 +110,6 @@ def deliver(note: dict) -> bool:
         notify(f"agent error on {note['title']}: {report or 'see state/transcriber.log'}")
         return False
 
-    if report != NOTHING_TO_DO:
+    if report != NOTHING_TO_DO and needs_attention(report, denied):
         notify(f"{note['title']}\n{report}")
     return True
