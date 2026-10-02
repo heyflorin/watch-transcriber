@@ -10,8 +10,9 @@ Configuration (.env):
   AGENT_MODEL                 optional model alias, e.g. "sonnet"
 
 The agent runs non-interactively with --permission-mode dontAsk, so it can only
-use AGENT_ALLOWED_TOOLS. Its report is printed to the log; it's sent to your
-phone (see phone_notify.py) only when something wasn't done, as are agent errors.
+use AGENT_ALLOWED_TOOLS. Its report is printed to the log. When Claude wants to
+reach you (its MESSAGE: line), or something failed, you get a text from it via
+phone_notify.py, which only ever messages your own number.
 """
 
 import json
@@ -27,10 +28,11 @@ NOTHING_TO_DO = "NO INSTRUCTIONS"
 
 
 def needs_attention(report: str, denied: list) -> bool:
-    """Notify only when something wasn't done: a SKIPPED/FAILED line, a refused
-    tool, or a report that doesn't follow the DONE:/SKIPPED:/FAILED: format."""
-    lines = [ln.strip() for ln in report.splitlines()
-             if ln.strip() and not ln.strip().startswith("MESSAGE:")]
+    """Text Florin when Claude wrote him a MESSAGE: line. Safety nets for when it
+    didn't: a SKIPPED/FAILED line, a refused tool, or a report in the wrong format."""
+    if _message(report):
+        return True
+    lines = [ln.strip() for ln in report.splitlines() if ln.strip()]
     if denied or not lines:
         return True
     return not all(ln.startswith("DONE:") for ln in lines)

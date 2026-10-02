@@ -1,7 +1,7 @@
 """Phone notifications for the watcher (local setup): an iMessage to yourself.
 
-NOTIFY_IMESSAGE_TO in .env names the recipient as scripts/local/apple.py
-understands it ("me" = your own Contacts card). Unset = no notifications.
+NOTIFY_IMESSAGE_TO=me in .env turns them on; they always go to your own
+Contacts card (any other value is refused). Unset = no notifications.
 Failures here are logged and never break processing.
 """
 
@@ -13,12 +13,18 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parent.parent
 _HELPER = _ROOT / "scripts" / "local" / "apple.py"
 _PYTHON = _ROOT / "venv" / "bin" / "python3"
+SELF = {"me", "myself", "self"}
 
 
 def notify(text: str) -> None:
-    to = os.environ.get("NOTIFY_IMESSAGE_TO", "").strip()
+    to = os.environ.get("NOTIFY_IMESSAGE_TO", "").strip().lower()
     if not to:
         return
+    if to not in SELF:
+        # Notifications are for you only; never let a setting route them to someone else.
+        print(f'[notify] NOTIFY_IMESSAGE_TO must be "me" (got "{to}"); not sent')
+        return
+    to = "me"
     message = f"Claude: {text}"[:1500]
     try:
         result = subprocess.run(
