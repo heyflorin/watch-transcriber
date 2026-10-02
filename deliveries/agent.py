@@ -1,48 +1,100 @@
-"""Agent delivery — delegates to claude -p (or any CLI agent) for flexible output.
+"""Agent delivery — hands the note to Claude Code (`claude -p`) to act on.
 
-This is the most powerful delivery mode. By changing AGENT_DELIVERY_PROMPT,
-you can send transcripts to any destination that Claude Code skills support:
+Configuration (.env):
+  AGENT_DELIVERY_PROMPT       prompt template; {title}, {content}, {transcript}, {now} are filled in
+  AGENT_DELIVERY_PROMPT_FILE  or: path to a file holding the template (multi-line friendly)
+  AGENT_WAKE_WORD             optional; skip the agent unless the transcript contains it
+  AGENT_ALLOWED_TOOLS         tools the agent may use without asking (comma-separated
+                              Claude Code permission rules); everything else is refused
+  AGENT_CLAUDE_BIN            path to the claude CLI (default: "claude" on PATH)
+  AGENT_MODEL                 optional model alias, e.g. "sonnet"
 
-  - Feishu docs: "use lark-doc skill to create a doc titled '{title}' ..."
-  - Google Docs: "use gws-docs skill to create a doc titled '{title}' ..."
-  - Slack:       "use slack skill to post to #voice-notes: {content}"
-  - Email:       "use gws-gmail-send skill to email me the transcript..."
-  - Custom:      any prompt that claude -p can handle
+The agent runs non-interactively with --permission-mode dontAsk, so it can only
+use AGENT_ALLOWED_TOOLS. Its report is printed to the log and, unless it found
+nothing to do, shown as a macOS notification.
 """
 
+import json
 import os
+import re
 import subprocess
-import tempfile
+from datetime import datetime
+from pathlib import Path
+
+NOTHING_TO_DO = "NO INSTRUCTIONS"
+_WORKDIR = Path(__file__).resolve().parent.parent / "state" / "agent"
+
+
+def _prompt_template() -> str | None:
+    path = os.environ.get("AGENT_DELIVERY_PROMPT_FILE")
+    if path:
+        p = Path(path).expanduser()
+        return p.read_text(encoding="utf-8") if p.exists() else None
+    template = os.environ.get("AGENT_DELIVERY_PROMPT")
+    return template.replace("\\n", "\n") if template else None
+
+
+def _notify(title: str, text: str) -> None:
+    script = 'on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run'
+    subprocess.run(["osascript", "-e", script, title, text[:240]],
+                   capture_output=True, text=True, timeout=30, check=False)
 
 
 def deliver(note: dict) -> bool:
-    prompt_template = os.environ.get("AGENT_DELIVERY_PROMPT")
-    if not prompt_template:
-        print("[delivery:agent] AGENT_DELIVERY_PROMPT not set")
+    template = _prompt_template()
+    if not template:
+        print("[delivery:agent] AGENT_DELIVERY_PROMPT / AGENT_DELIVERY_PROMPT_FILE not set")
         return False
 
-    prompt = prompt_template.replace("{title}", note["title"]).replace(
-        "{content}", note["markdown"]
-    )
+    transcript = note.get("transcript", "")
+    wake = os.environ.get("AGENT_WAKE_WORD", "").strip()
+    if wake and not re.search(rf"\b{re.escape(wake)}\b", transcript, re.IGNORECASE):
+        print(f'[delivery:agent] no "{wake}" in transcript; skipped')
+        return True
 
-    # Write prompt to temp file to avoid shell escaping issues
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
-        f.write(prompt)
-        prompt_file = f.name
+    now = datetime.now().astimezone()
+    prompt = (template.replace("{now}", now.strftime("%A, %B %-d, %Y, %-I:%M %p %Z"))
+              .replace("{title}", note["title"])
+              .replace("{transcript}", transcript)
+              .replace("{content}", note["markdown"]))
+
+    cmd = [os.environ.get("AGENT_CLAUDE_BIN", "claude"), "-p",
+           "--output-format", "json", "--permission-mode", "dontAsk",
+           "--no-session-persistence"]
+    allowed = [t.strip() for t in os.environ.get("AGENT_ALLOWED_TOOLS", "").split(",") if t.strip()]
+    if allowed:
+        cmd += ["--allowedTools", *allowed]
+    if os.environ.get("AGENT_MODEL"):
+        cmd += ["--model", os.environ["AGENT_MODEL"]]
+
+    _WORKDIR.mkdir(parents=True, exist_ok=True)
+    try:
+        result = subprocess.run(cmd, input=prompt, capture_output=True, text=True,
+                                timeout=600, cwd=_WORKDIR, check=False)
+    except FileNotFoundError:
+        print("[delivery:agent] claude CLI not found (set AGENT_CLAUDE_BIN)")
+        return False
+    except subprocess.TimeoutExpired:
+        print("[delivery:agent] claude -p timed out")
+        return False
 
     try:
-        result = subprocess.run(
-            ["claude", "-p", "--input-file", prompt_file],
-            capture_output=True, text=True, timeout=300,
-        )
-        if result.returncode != 0:
-            print("[delivery:agent] claude -p failed")
-            return False
-
-        print("[delivery:agent] delivered via claude -p")
-        return True
-    except FileNotFoundError:
-        print("[delivery:agent] 'claude' CLI not found in PATH")
+        out = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        print(f"[delivery:agent] claude -p failed (exit {result.returncode}): "
+              f"{(result.stderr or result.stdout).strip()[:300]}")
         return False
-    finally:
-        os.unlink(prompt_file)
+
+    report = (out.get("result") or "").strip()
+    denied = [d.get("tool_name") for d in out.get("permission_denials") or []]
+    print(f"[delivery:agent] report:\n{report}")
+    if denied:
+        print(f"[delivery:agent] refused tools (not allowed): {', '.join(denied)}")
+    if out.get("is_error"):
+        print("[delivery:agent] agent reported an error")
+        _notify("Voice memo agent: error", report or "See transcriber.log")
+        return False
+
+    if report != NOTHING_TO_DO:
+        _notify("Voice memo agent", report)
+    return True
