@@ -1709,6 +1709,8 @@ def main():
                 save_state(processed)
         except Exception as e:
             print(f"Error processing {audio_path.name}: {e}")
+            import traceback
+            traceback.print_exc(file=sys.__stdout__)
 
     print(f"\nDone. {len(recordings)} recording(s) processed.")
 
