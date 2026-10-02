@@ -18,15 +18,36 @@ import html
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta
 
 
-def osascript(script: str, *args: str) -> str:
-    result = subprocess.run(["osascript", "-e", script, *args],
-                            capture_output=True, text=True, timeout=90, check=False)
-    if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip() or "osascript failed")
-    return result.stdout.strip()
+def ensure_running(app: str) -> None:
+    """Start an app hidden in the background. From the launchd watcher, AppleScript
+    can't launch an app on demand and fails with "Application isn't running (-600)"."""
+    subprocess.run(["open", "-g", "-j", "-a", app], capture_output=True, timeout=30, check=False)
+    for _ in range(20):
+        if subprocess.run(["pgrep", "-xq", app], check=False).returncode == 0:
+            time.sleep(1)  # let its AppleScript interface come up
+            return
+        time.sleep(0.5)
+
+
+def osascript(script: str, *args: str, app: str | None = None) -> str:
+    if app:
+        ensure_running(app)
+    for attempt in (1, 2):
+        result = subprocess.run(["osascript", "-e", script, *args],
+                                capture_output=True, text=True, timeout=90, check=False)
+        if result.returncode == 0:
+            return result.stdout.strip()
+        err = result.stderr.strip() or "osascript failed"
+        if app and "(-600)" in err and attempt == 1:
+            ensure_running(app)
+            time.sleep(2)
+            continue
+        raise RuntimeError(err)
+    raise RuntimeError("osascript failed")
 
 
 def parse_when(value: str) -> tuple[datetime, bool]:
@@ -79,7 +100,8 @@ return out
 
 
 def cmd_lists(_args) -> str:
-    return osascript(LISTS)
+    ensure_running("Reminders")
+    return osascript(LISTS, app="Calendar")
 
 
 # ---------------------------------------------------------------- message
@@ -107,6 +129,25 @@ on run argv
 end run
 '''
 
+SELF_NAMES = {"me", "myself", "self", "my phone", "florin"}
+
+FIND_ME = r'''
+tell application "Contacts"
+    set p to my card
+    set handle to ""
+    repeat with ph in (phones of p)
+        set lbl to (label of ph) as text
+        if lbl contains "mobile" or lbl contains "iPhone" then
+            set handle to value of ph
+            exit repeat
+        end if
+    end repeat
+    if handle is "" and (count of phones of p) > 0 then set handle to value of first phone of p
+    if handle is "" and (count of emails of p) > 0 then set handle to value of first email of p
+    return (name of p) & tab & handle
+end tell
+'''
+
 SEND = r'''
 on run argv
     tell application "Messages"
@@ -118,7 +159,12 @@ end run
 
 
 def find_contact(name: str) -> tuple[str, str]:
-    rows = [r.split("\t") for r in osascript(FIND_PEOPLE, name).splitlines() if r.strip()]
+    if name.lower() in SELF_NAMES:
+        rows = [r.split("\t") for r in osascript(FIND_ME, app="Contacts").splitlines() if r.strip()]
+        if not rows or not rows[0][-1]:
+            raise LookupError("Your own card (Contacts > Card > Make This My Card) has no number or email. Nothing sent.")
+        return rows[0][0], rows[0][1]
+    rows = [r.split("\t") for r in osascript(FIND_PEOPLE, name, app="Contacts").splitlines() if r.strip()]
     rows = [r for r in rows if len(r) == 2]
     if not rows:
         raise LookupError(f'No contact named "{name}". Nothing sent.')
@@ -138,7 +184,7 @@ def cmd_message(args) -> str:
         return f"Would send to {full_name}" + (f': "{text}"' if text else "") + " (dry run)."
     if not text:
         raise ValueError("No message text given. Nothing sent.")
-    osascript(SEND, handle, text)
+    osascript(SEND, handle, text, app="Messages")
     return f'Sent iMessage to {full_name}: "{text}"'
 
 
@@ -182,7 +228,8 @@ def cmd_reminder(args) -> str:
         due_txt = f", due {dt:%a %b %-d}" + (f" {dt:%-I:%M %p}" if has_time else "")
     if args.dry_run:
         return f'Would add reminder "{args.title}"{due_txt} (dry run).'
-    list_name = osascript(REMINDER, args.title, args.list or "", args.notes or "", due_mode, *parts)
+    list_name = osascript(REMINDER, args.title, args.list or "", args.notes or "", due_mode, *parts,
+                          app="Reminders")
     return f'Added reminder "{args.title}" to {list_name}{due_txt}.'
 
 
@@ -227,7 +274,7 @@ def cmd_event(args) -> str:
     if args.dry_run:
         return f'Would add event "{args.title}" on {when} (dry run).'
     cal = osascript(EVENT, args.title, args.calendar or "", args.location or "", args.notes or "",
-                    "1" if all_day else "0", *date_args(start), *date_args(end))
+                    "1" if all_day else "0", *date_args(start), *date_args(end), app="Calendar")
     return f'Added event "{args.title}" to {cal} calendar on {when}.'
 
 
@@ -253,7 +300,7 @@ def cmd_note(args) -> str:
     body = f"<h1>{html.escape(args.title)}</h1>{paras}"
     if args.dry_run:
         return f'Would create note "{args.title}" (dry run).'
-    folder = osascript(NOTE, body, args.folder or "")
+    folder = osascript(NOTE, body, args.folder or "", app="Notes")
     return f'Created note "{args.title}" in {folder}.'
 
 
