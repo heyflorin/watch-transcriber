@@ -48,7 +48,9 @@ def deliver(note: dict) -> bool:
 
     transcript = note.get("transcript", "")
     wake = os.environ.get("AGENT_WAKE_WORD", "").strip()
-    if wake and not re.search(rf"\b{re.escape(wake)}\b", transcript, re.IGNORECASE):
+    # "Hey Claude" also matches "Hey, Claude" / "hey - claude" as transcribed.
+    wake_re = r"[\s,.!?-]+".join(re.escape(w) for w in wake.split())
+    if wake and not re.search(rf"\b{wake_re}\b", transcript, re.IGNORECASE):
         print(f'[delivery:agent] no "{wake}" in transcript; skipped')
         return True
 
