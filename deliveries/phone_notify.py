@@ -7,6 +7,7 @@ Failures here are logged and never break processing.
 
 import os
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -18,7 +19,7 @@ def notify(text: str) -> None:
     to = os.environ.get("NOTIFY_IMESSAGE_TO", "").strip()
     if not to:
         return
-    message = f"🎙️ Voice memo: {text}"[:1500]
+    message = f"Claude: {text}"[:1500]
     try:
         result = subprocess.run(
             [str(_PYTHON), str(_HELPER), "message", "--to", to, "--text", message],
@@ -28,3 +29,16 @@ def notify(text: str) -> None:
             print(f"[notify] iMessage failed: {(result.stdout or result.stderr).strip()[:200]}")
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"[notify] iMessage failed: {e}")
+
+
+def memo_time(name_or_iso: str) -> str:
+    """'20261002 150801-…' or an ISO timestamp -> '3:08 PM' (today) / 'Oct 1, 3:08 PM'."""
+    try:
+        if name_or_iso[:8].isdigit() and name_or_iso[8:9] == " ":
+            dt = datetime.strptime(name_or_iso[:15], "%Y%m%d %H%M%S")  # noqa: DTZ007 - local
+        else:
+            dt = datetime.fromisoformat(name_or_iso).replace(tzinfo=None)
+    except ValueError:
+        return "latest"
+    today = datetime.now().date()  # noqa: DTZ005 - local
+    return f"{dt:%-I:%M %p}" if dt.date() == today else f"{dt:%b %-d, %-I:%M %p}"

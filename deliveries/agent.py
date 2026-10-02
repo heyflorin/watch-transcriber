@@ -21,7 +21,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from .phone_notify import notify
+from .phone_notify import memo_time, notify
 
 NOTHING_TO_DO = "NO INSTRUCTIONS"
 
@@ -29,10 +29,19 @@ NOTHING_TO_DO = "NO INSTRUCTIONS"
 def needs_attention(report: str, denied: list) -> bool:
     """Notify only when something wasn't done: a SKIPPED/FAILED line, a refused
     tool, or a report that doesn't follow the DONE:/SKIPPED:/FAILED: format."""
-    lines = [ln.strip() for ln in report.splitlines() if ln.strip()]
+    lines = [ln.strip() for ln in report.splitlines()
+             if ln.strip() and not ln.strip().startswith("MESSAGE:")]
     if denied or not lines:
         return True
     return not all(ln.startswith("DONE:") for ln in lines)
+
+
+def _message(report: str) -> str:
+    """The agent's conversational MESSAGE: line, if it wrote one."""
+    for ln in reversed(report.splitlines()):
+        if ln.strip().startswith("MESSAGE:"):
+            return ln.strip()[len("MESSAGE:"):].strip()
+    return ""
 
 
 _WORKDIR = Path(__file__).resolve().parent.parent / "state" / "agent"
@@ -84,11 +93,13 @@ def deliver(note: dict) -> bool:
                                 timeout=600, cwd=_WORKDIR, check=False)
     except FileNotFoundError:
         print("[delivery:agent] claude CLI not found (set AGENT_CLAUDE_BIN)")
-        notify(f"agent error on {note['title']}: claude CLI not found")
+        notify(f"I couldn't act on your {memo_time(note.get('timestamp', ''))} memo: "
+               "I couldn't find the Claude Code app on your Mac.")
         return False
     except subprocess.TimeoutExpired:
         print("[delivery:agent] claude -p timed out")
-        notify(f"agent error on {note['title']}: Claude timed out after 10 minutes")
+        notify(f"I ran out of time on your {memo_time(note.get('timestamp', ''))} memo "
+               "(10 minutes), so some of it may not be done. Check the log for details.")
         return False
 
     try:
@@ -96,7 +107,8 @@ def deliver(note: dict) -> bool:
     except json.JSONDecodeError:
         detail = (result.stderr or result.stdout).strip()[:300]
         print(f"[delivery:agent] claude -p failed (exit {result.returncode}): {detail}")
-        notify(f"agent error on {note['title']}: Claude failed to run ({detail[:150]})")
+        notify(f"I couldn't act on your {memo_time(note.get('timestamp', ''))} memo; "
+               f"Claude Code failed to start: {detail[:150]}")
         return False
 
     report = (out.get("result") or "").strip()
@@ -107,9 +119,11 @@ def deliver(note: dict) -> bool:
         report += f"\n(Refused, not allowed: {', '.join(denied)})"
     if out.get("is_error"):
         print("[delivery:agent] agent reported an error")
-        notify(f"agent error on {note['title']}: {report or 'see state/transcriber.log'}")
+        notify(f"Something went wrong with your {memo_time(note.get('timestamp', ''))} memo: "
+               f"{_message(report) or report or 'check the log for details.'}")
         return False
 
     if report != NOTHING_TO_DO and needs_attention(report, denied):
-        notify(f"{note['title']}\n{report}")
+        notify(_message(report) or
+               f"Here's what happened with your {memo_time(note.get('timestamp', ''))} memo:\n{report}")
     return True

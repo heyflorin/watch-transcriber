@@ -1740,8 +1740,9 @@ def main():
             print(f"Error processing {audio_path.name}: {e}")
             import traceback
             traceback.print_exc(file=sys.__stdout__)
-            from deliveries.phone_notify import notify
-            notify(f"failed to process {audio_path.name}: {e} (will retry on the next run)")
+            from deliveries.phone_notify import memo_time, notify
+            notify(f"I couldn't process your {memo_time(audio_path.name)} voice memo ({e}). "
+                   "I'll try again on the next run.")
 
     print(f"\nDone. {len(recordings)} recording(s) processed.")
 
