@@ -7,6 +7,7 @@
     apple.py event    --title "Dentist" --start "2026-10-05 14:30" [--minutes 60 | --end "..."]
                       [--all-day] [--calendar "Home"] [--location "..."] [--notes "..."]
     apple.py note     --title "Gift ideas" --body "..." [--folder "Notes"]
+    apple.py mail     [--hours 24] [--limit 40] [--unread-only]   # read-only: recent inbox messages
 
 Dates are local time, "YYYY-MM-DD HH:MM" (or "YYYY-MM-DD" for all-day / date-only).
 Messages: the name must match exactly one contact, otherwise nothing is sent.
@@ -33,12 +34,12 @@ def ensure_running(app: str) -> None:
         time.sleep(0.5)
 
 
-def osascript(script: str, *args: str, app: str | None = None) -> str:
+def osascript(script: str, *args: str, app: str | None = None, timeout: int = 90) -> str:
     if app:
         ensure_running(app)
     for attempt in (1, 2):
         result = subprocess.run(["osascript", "-e", script, *args],
-                                capture_output=True, text=True, timeout=90, check=False)
+                                capture_output=True, text=True, timeout=timeout, check=False)
         if result.returncode == 0:
             return result.stdout.strip()
         err = result.stderr.strip() or "osascript failed"
@@ -304,6 +305,63 @@ def cmd_note(args) -> str:
     return f'Created note "{args.title}" in {folder}.'
 
 
+# ---------------------------------------------------------------- mail (read-only)
+MAIL = '''
+on run argv
+    set hrs to (item 1 of argv) as integer
+    set maxN to (item 2 of argv) as integer
+    set unreadOnly to (item 3 of argv) is "1"
+    set previewLen to (item 4 of argv) as integer
+    set cutoff to (current date) - (hrs * hours)
+    tell application "Mail"
+        if unreadOnly then
+            set msgs to (messages of inbox whose date received > cutoff and read status is false)
+        else
+            set msgs to (messages of inbox whose date received > cutoff)
+        end if
+        set total to count of msgs
+        set out to "Inbox messages in the last " & hrs & " hours: " & total & linefeed
+        set n to 0
+        set skipped to 0
+        repeat with m in msgs
+            if n >= maxN then exit repeat
+            try
+                set fromTxt to sender of m
+                set subj to subject of m
+                set rcvd to (date received of m) as string
+                if read status of m then
+                    set rs to "read"
+                else
+                    set rs to "UNREAD"
+                end if
+                set c to ""
+                try
+                    set c to content of m
+                end try
+                if (length of c) > previewLen then set c to (text 1 thru previewLen of c) & "..."
+                set n to n + 1
+                set out to out & "--- " & n & linefeed & "From: " & fromTxt & linefeed & ¬
+                    "Received: " & rcvd & " (" & rs & ")" & linefeed & ¬
+                    "Subject: " & subj & linefeed & c & linefeed
+            on error
+                set skipped to skipped + 1
+            end try
+        end repeat
+        if skipped > 0 then set out to out & "(" & skipped & " message(s) couldn't be read and were skipped)" & linefeed
+        if total > (n + skipped) then set out to out & "(" & (total - n - skipped) & " more not shown; raise --limit to see them)" & linefeed
+    end tell
+    return out
+end run
+'''
+
+
+def cmd_mail(args) -> str:
+    if not 1 <= args.hours <= 24 * 14:
+        raise ValueError("--hours must be between 1 and 336.")
+    return osascript(MAIL, str(args.hours), str(args.limit), "1" if args.unread_only else "0",
+                     str(args.preview), app="Mail", timeout=300)
+
+
 # ---------------------------------------------------------------- main
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -339,8 +397,15 @@ def main() -> int:
     p.add_argument("--folder")
     p.set_defaults(fn=cmd_note)
 
+    p = sub.add_parser("mail")
+    p.add_argument("--hours", type=int, default=24)
+    p.add_argument("--limit", type=int, default=40)
+    p.add_argument("--unread-only", action="store_true")
+    p.add_argument("--preview", type=int, default=500, help="characters of each message body")
+    p.set_defaults(fn=cmd_mail)
+
     for name, sp in sub.choices.items():
-        if name != "lists":
+        if name not in ("lists", "mail"):
             sp.add_argument("--dry-run", action="store_true", help="validate only, change nothing")
 
     args = ap.parse_args()
