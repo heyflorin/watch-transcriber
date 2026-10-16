@@ -27,6 +27,8 @@
 
     <key>EnvironmentVariables</key>
     <dict>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
         <key>PATH</key>
         <string>__ASDF_SHIMS__:/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin</string>
     </dict>

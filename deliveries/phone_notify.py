@@ -5,6 +5,7 @@ Contacts card (any other value is refused). Unset = no notifications.
 Failures here are logged and never break processing.
 """
 
+import json
 import os
 import subprocess
 from datetime import datetime
@@ -13,10 +14,21 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parent.parent
 _HELPER = _ROOT / "scripts" / "local" / "apple.py"
 _PYTHON = _ROOT / "venv" / "bin" / "python3"
+_HISTORY = _ROOT / "state" / "notifications.jsonl"  # read by the menu bar dashboard
 SELF = {"me", "myself", "self"}
 
 
+def _record(text: str) -> None:
+    try:
+        with _HISTORY.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+                                "text": text}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 def notify(text: str) -> None:
+    _record(text)
     to = os.environ.get("NOTIFY_IMESSAGE_TO", "").strip().lower()
     if not to:
         return
