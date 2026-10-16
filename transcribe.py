@@ -805,7 +805,7 @@ def _gemini_transcribe_one(client, audio_path: Path) -> str:
         try:
             resp = client.models.generate_content(
                 model=GEMINI_MODEL,
-                contents=[uploaded, TRANSCRIBE_PROMPT],
+                contents=[uploaded, transcribe_prompt()],
                 config={
                     "thinking_config": {"thinking_level": "minimal"},
                     "max_output_tokens": 65536,
@@ -1148,6 +1148,30 @@ Transcript:
 
 
 SUMMARIZE_PROMPT = build_summarize_prompt(SUMMARY_LANGUAGES)
+
+
+def transcribe_prompt() -> str:
+    """TRANSCRIBE_PROMPT plus the speaker's glossary, if TRANSCRIBE_VOCABULARY_FILE is set.
+
+    The glossary (one entry per line: names, apps, jargon, how they're spelled and
+    what they sound like) lets Gemini pick the right spelling from context, e.g.
+    "send these to Flo" -> "Flowe" (an app) rather than a person.
+    """
+    path = os.environ.get("TRANSCRIBE_VOCABULARY_FILE", "").strip()
+    if not path:
+        return TRANSCRIBE_PROMPT
+    try:
+        entries = [ln.strip() for ln in Path(path).expanduser().read_text(encoding="utf-8").splitlines()
+                   if ln.strip() and not ln.lstrip().startswith("#")]
+    except OSError as e:
+        print(f"  [vocabulary] couldn't read {path}: {e}")
+        return TRANSCRIBE_PROMPT
+    if not entries:
+        return TRANSCRIBE_PROMPT
+    glossary = "\n".join(f"- {e}" for e in entries)
+    return (TRANSCRIBE_PROMPT.rstrip() + "\n\n"
+            "术语表 / Glossary — names and terms this speaker uses. Use context to decide when one is meant, "
+            "and spell it exactly as written here; don't force a term where it doesn't fit:\n" + glossary + "\n")
 
 TITLE_ONLY_PROMPT = """为下面的对话转写起一个标题:中文≤12字(或英文≤8词,跟随转写的主导语言),\
 点出内容主题。只返回标题文本本身 —— 不要引号、日期、标点装饰或任何其他文字。
