@@ -8,6 +8,8 @@ Configuration (.env):
                               Claude Code permission rules); everything else is refused
   AGENT_CLAUDE_BIN            path to the claude CLI (default: "claude" on PATH)
   AGENT_MODEL                 optional model alias, e.g. "sonnet"
+  AGENT_MAX_AGE_HOURS         don't act on memos recorded longer ago than this (default 2;
+                              0 = no limit); you get a text instead, so nothing runs stale
 
 The agent runs non-interactively with --permission-mode dontAsk, so it can only
 use AGENT_ALLOWED_TOOLS. Its report is printed to the log. When Claude wants to
@@ -19,12 +21,34 @@ import json
 import os
 import re
 import subprocess
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .phone_notify import memo_time, notify
 
 NOTHING_TO_DO = "NO INSTRUCTIONS"
+
+
+def _recorded_at(note: dict) -> datetime | None:
+    try:
+        return datetime.fromisoformat(note.get("timestamp", "")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def _wake_request(transcript: str, wake: str) -> str:
+    """The words after the wake phrase, up to the end of that sentence (for the stale-memo text)."""
+    words = r"[\s,.!?-]+".join(re.escape(w) for w in wake.split()) if wake else ""
+    m = re.search(rf"\b{words}\b[\s,.!?-]*(.+?)(?:[.!?](?:\s|$)|$)", transcript, re.IGNORECASE | re.MULTILINE)
+    text = (m.group(1) if m else transcript).strip()
+    return text if len(text) <= 160 else text[:157].rstrip() + "…"
+
+
+def _age_text(delta: timedelta) -> str:
+    hours = delta.total_seconds() / 3600
+    if hours < 48:
+        return f"{int(hours)} hours"
+    return f"{int(hours // 24)} days"
 
 
 def needs_attention(report: str, denied: list) -> bool:
@@ -72,6 +96,17 @@ def deliver(note: dict) -> bool:
     wake_re = r"[\s,.!?-]+".join(re.escape(w) for w in wake.split())
     if wake and not re.search(rf"\b{wake_re}\b", transcript, re.IGNORECASE):
         print(f'[delivery:agent] no "{wake}" in transcript; skipped')
+        return True
+
+    max_age = float(os.environ.get("AGENT_MAX_AGE_HOURS", "2") or 0)
+    recorded = _recorded_at(note)
+    if max_age and recorded and datetime.now() - recorded > timedelta(hours=max_age):  # noqa: DTZ005
+        request = _wake_request(transcript, wake)
+        age = _age_text(datetime.now() - recorded)  # noqa: DTZ005
+        print(f"[delivery:agent] memo is {age} old (limit {max_age:g}h); not acting on: {request!r}")
+        notify(f"Your {memo_time(note.get('timestamp', ''))} memo asked me to "
+               f"\u201c{request}\u201d, but it's {age} old, so I didn't do it. "
+               "Record it again if you still want it.")
         return True
 
     now = datetime.now().astimezone()
