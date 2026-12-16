@@ -2,7 +2,7 @@
 # Controls for the voice-memo watcher, used by the menu bar dashboard.
 #   wtctl.sh run | restart | pause | resume | log | notes | note <path> | glossary | prompt | folder
 set -u
-ROOT="/Users/florin/Projects/watch-transcriber"
+ROOT="/Users/florin/.local/share/watch-transcriber"
 LABEL="com.watch-transcriber"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DOMAIN="gui/$(id -u)"

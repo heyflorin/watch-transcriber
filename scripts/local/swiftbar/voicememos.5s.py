@@ -1,4 +1,4 @@
-#!/Users/florin/Projects/watch-transcriber/venv/bin/python3
+#!/Users/florin/.local/share/watch-transcriber/venv/bin/python3
 # <xbar.title>Voice Memo Pipeline</xbar.title>
 # <xbar.desc>Status, messages from Claude and controls for watch-transcriber.</xbar.desc>
 # <swiftbar.hideAbout>true</swiftbar.hideAbout>
@@ -15,7 +15,7 @@ import textwrap
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path("/Users/florin/Projects/watch-transcriber")
+ROOT = Path("/Users/florin/.local/share/watch-transcriber")
 STATE = ROOT / "state"
 LOG = STATE / "transcriber.log"
 CTL = ROOT / "scripts" / "local" / "wtctl.sh"
